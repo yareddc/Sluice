@@ -1,0 +1,66 @@
+# Sluice gateway config. Point SLUICE_CONFIG at this file.
+
+providers:
+  openai:
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY   # omit to forward the client's own Authorization header
+    timeout_s: 60
+    ttft_timeout_s: 15            # no first token by then -> fail over (streams only)
+  backup:
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+  local:
+    base_url: http://localhost:11434/v1   # Ollama; vLLM / llama.cpp servers work the same
+    api_key: ollama
+    local: true                    # free, and still allowed over a tenant's hard cap
+    stream_usage: true             # set false if the server rejects stream_options
+
+# Fallback chains, tried in order. "provider:model" or {provider, model}.
+routes:
+  gpt-4o:
+    - openai:gpt-4o
+    - backup:openai/gpt-4o
+    - local:llama3.1:8b
+# Models without a route: "*" means "the model the client asked for".
+default_route:
+  - openai:*
+  - local:llama3.1:8b
+
+# Soft-cap downgrades: requested model -> cheaper model.
+downgrades:
+  gpt-4o: gpt-4o-mini
+
+budgets:
+  default:
+    soft_usd_per_day: 5          # over this: silently downgrade
+    hard_usd_per_day: 20         # over this: local models only (or "reject" -> 429)
+    hard_action: local
+  tenants:
+    big-customer: { soft_usd_per_day: 50, hard_usd_per_day: 200 }
+
+breaker:
+  window_s: 60                   # rolling window for error rate and p95 TTFT
+  min_requests: 10
+  error_rate_threshold: 0.5      # share of 429/5xx/timeouts that trips the breaker
+  ttft_multiplier: 2.5           # trip if window p95 TTFT > 2.5x the 7-day baseline...
+  ttft_sustain_s: 120            # ...for 2 minutes
+  ttft_min_samples: 20
+  baseline_window_s: 604800
+  baseline_min_minutes: 30
+  # ttft_p95_ceiling_ms: 4000    # optional absolute limit, no baseline needed
+  open_s: 30                     # skip a tripped provider this long, then probe
+
+# USD per 1M tokens. Illustrative: check your provider's current price sheet.
+# Dated model names ("gpt-4o-2024-08-06") match the longest prefix here.
+pricing:
+  gpt-4o: { input: 2.50, output: 10.00 }
+  gpt-4o-mini: { input: 0.15, output: 0.60 }
+
+redis_url: redis://localhost:6379/0   # or SLUICE_REDIS_URL
+# gateway_keys: [change-me]          # require X-Sluice-Key from clients
+
+telemetry:
+  log: true                          # one JSON line per request on stdout
+  redis_stream: sluice:telemetry     # for the drift engine / dashboard; null to disable
+  redis_stream_maxlen: 100000
+  queue_size: 10000                  # events dropped (and counted) beyond this

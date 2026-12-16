@@ -1,0 +1,36 @@
+# Local stack: gateway + Redis + two mock providers + Ollama.
+#   docker compose up --build
+#   docker compose exec ollama ollama pull llama3.2:1b    # once, for the local fallback
+services:
+  sluice:
+    build: .
+    ports: ["8080:8080"]
+    environment:
+      SLUICE_CONFIG: /etc/sluice/sluice.yaml
+    volumes:
+      - ./deploy/sluice.demo.yaml:/etc/sluice/sluice.yaml:ro
+    depends_on: [redis, mock-primary, mock-secondary]
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+
+  mock-primary:
+    build: .
+    command: ["uvicorn", "sluice.mock_upstream:app", "--host", "0.0.0.0", "--port", "9001"]
+    environment: { MOCK_NAME: primary, MOCK_TTFT_MS: "120", MOCK_TOKEN_MS: "15" }
+    ports: ["9001:9001"]
+
+  mock-secondary:
+    build: .
+    command: ["uvicorn", "sluice.mock_upstream:app", "--host", "0.0.0.0", "--port", "9002"]
+    environment: { MOCK_NAME: secondary, MOCK_TTFT_MS: "250", MOCK_TOKEN_MS: "20" }
+    ports: ["9002:9002"]
+
+  ollama:
+    image: ollama/ollama:latest
+    ports: ["11434:11434"]
+    volumes: [ollama:/root/.ollama]
+
+volumes:
+  ollama: {}
