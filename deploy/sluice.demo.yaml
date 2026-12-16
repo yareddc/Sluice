@@ -38,3 +38,13 @@ pricing:
   gpt-4o-mini: { input: 0.15, output: 0.60 }
 
 redis_url: redis://redis:6379/0
+
+# Drift alerts land on the secondary mock's hook: curl localhost:9002/mock/hook
+# Make the primary start refusing and watch a refusal alert arrive:
+#   curl -XPOST localhost:9001/mock/config -d '{"reply": "I am sorry, but I cannot help with that."}'
+drift:
+  rates:
+    refusal: { window: 20, min_samples: 20, min_baseline: 30, confirm_events: 3 }
+alerts:
+  sinks:
+    - { type: webhook, url: "http://mock-secondary:9002/mock/hook" }

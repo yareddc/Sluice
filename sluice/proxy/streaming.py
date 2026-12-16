@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -31,6 +31,14 @@ class StreamStats:
     finish_reason: str | None = None
     done: bool = False
     error: str | None = None
+    # Reply text and tool calls, kept for drift scoring (never logged).
+    # ``capture_chars`` 0 turns capture off.
+    capture_chars: int = 0
+    content_parts: list[str] = field(default_factory=list)
+    captured_chars: int = 0
+    truncated: bool = False
+    refusal: str = ""
+    tool_calls: dict[int, dict[str, str]] = field(default_factory=dict)
 
     def feed(self, line: str, now: float | None = None) -> tuple[bool, bool]:
         """Inspect one SSE line. Returns (forward_to_client, carried_output)."""
@@ -59,6 +67,13 @@ class StreamStats:
                 content = delta.get("content")
                 if isinstance(content, str):
                     self.output_chars += len(content)
+                    if self.capture_chars:
+                        self._capture(content)
+                if self.capture_chars:
+                    if isinstance(delta.get("refusal"), str):
+                        self.refusal += delta["refusal"][:1000]
+                    for tc in delta.get("tool_calls") or []:
+                        self._capture_tool(tc)
             if ch.get("finish_reason"):
                 self.finish_reason = ch["finish_reason"]
         if output:
@@ -68,6 +83,32 @@ class StreamStats:
             self.t_last = now
             self.output_chunks += 1
         return True, output
+
+    def _capture(self, text: str) -> None:
+        room = self.capture_chars - self.captured_chars
+        if room <= 0:
+            self.truncated = self.truncated or bool(text)
+            return
+        if len(text) > room:
+            text = text[:room]
+            self.truncated = True
+        self.content_parts.append(text)
+        self.captured_chars += len(text)
+
+    def _capture_tool(self, tc: dict[str, Any]) -> None:
+        if not isinstance(tc, dict):
+            return
+        idx = tc.get("index", len(self.tool_calls))
+        slot = self.tool_calls.setdefault(idx, {"name": "", "arguments": ""})
+        fn = tc.get("function") or {}
+        if fn.get("name"):
+            slot["name"] += fn["name"]
+        if isinstance(fn.get("arguments"), str) and len(slot["arguments"]) < self.capture_chars:
+            slot["arguments"] += fn["arguments"]
+
+    @property
+    def content(self) -> str:
+        return "".join(self.content_parts)
 
     @property
     def ttft_ms(self) -> float | None:

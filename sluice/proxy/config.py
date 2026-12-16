@@ -73,6 +73,73 @@ class BreakerConfig:
     open_s: float = 30.0  # how long a tripped provider is skipped
 
 
+# Rate detectors: share of bad events in the last ``window`` vs a lagged
+# baseline. See sluice/drift/detectors.py for the exact rules.
+_RATE_DEFAULTS: dict[str, dict[str, Any]] = {
+    # Invalid JSON when JSON was asked for. 50%+ is broken with or without history.
+    "json_invalid": {"max_rate": 0.5},
+    "schema_invalid": {"max_rate": 0.5},
+    "tool_args_invalid": {"max_rate": 0.5},
+    "refusal": {},
+    "empty_tool_call": {},
+}
+
+
+@dataclass
+class SinkConfig:
+    type: str  # slack | discord | webhook
+    url: str | None = None
+    url_env: str | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    # webhook only: HMAC-SHA256 of the body in X-Sluice-Signature.
+    secret: str | None = None
+    secret_env: str | None = None
+    min_severity: str = "info"  # info | warning | critical
+    name: str | None = None
+
+    def resolved_url(self) -> str | None:
+        return self.url or (os.environ.get(self.url_env) if self.url_env else None) or None
+
+    def resolved_secret(self) -> str | None:
+        return self.secret or (os.environ.get(self.secret_env) if self.secret_env else None) or None
+
+
+@dataclass
+class AlertsConfig:
+    sinks: list[SinkConfig] = field(default_factory=list)
+    # The same alert (kind, key, status) is sent at most once per dedupe_s,
+    # across replicas (Redis SET NX).
+    dedupe_s: float = 900.0
+    redis_stream: str | None = "sluice:alerts"  # history for the dashboard
+    redis_stream_maxlen: int = 10_000
+    queue_size: int = 1000
+    timeout_s: float = 5.0
+    retries: int = 2
+    retry_backoff_s: float = 0.5
+
+
+@dataclass
+class DriftConfig:
+    enabled: bool = True
+    # inline: each gateway replica runs the detectors in its telemetry worker.
+    # external: the gateway only computes features; run ``python -m
+    # sluice.drift`` once to read the Redis stream and alert for everyone.
+    mode: str = "inline"
+    # Prompt tags whose replies must be JSON even without response_format.
+    json_tags: list[str] = field(default_factory=list)
+    refusal_patterns: list[str] = field(default_factory=list)
+    rates: dict[str, dict[str, Any]] = field(default_factory=lambda: {k: dict(v) for k, v in _RATE_DEFAULTS.items()})
+    verbosity: dict[str, Any] = field(default_factory=dict)
+    latency: dict[str, Any] = field(default_factory=dict)
+    # Track output length for requests without X-Prompt-Tag too (one bucket per model).
+    verbosity_untagged: bool = False
+    # Cap on tracked (detector, key) pairs; prompt tags come from clients.
+    max_keys: int = 5000
+    # On start-up, replay this many recent events from the telemetry stream.
+    warmup_events: int = 5000
+    max_capture_chars: int = 262_144  # response text kept in memory for scoring
+
+
 @dataclass
 class Config:
     providers: dict[str, Provider]
@@ -91,6 +158,8 @@ class Config:
     telemetry_stream: str | None = "sluice:telemetry"  # Redis stream, None to disable
     telemetry_stream_maxlen: int = 100_000
     telemetry_log: bool = True  # one JSON line per request on stdout
+    drift: DriftConfig = field(default_factory=DriftConfig)
+    alerts: AlertsConfig = field(default_factory=AlertsConfig)
 
     # ------------------------------------------------------------------ routing
     def chain_for(self, model: str) -> list[Target]:
@@ -155,6 +224,24 @@ def parse_config(data: dict[str, Any]) -> Config:
     cfg.telemetry_stream = tel.get("redis_stream", cfg.telemetry_stream)
     cfg.telemetry_stream_maxlen = tel.get("redis_stream_maxlen", cfg.telemetry_stream_maxlen)
     cfg.telemetry_log = tel.get("log", cfg.telemetry_log)
+
+    drift_raw = dict(data.get("drift") or {})
+    rates = {k: dict(v) for k, v in _RATE_DEFAULTS.items()}
+    for name, spec in (drift_raw.pop("rates", None) or {}).items():
+        if name not in rates:
+            raise ValueError(f"unknown drift rate detector {name!r}; one of {sorted(rates)}")
+        rates[name] = None if spec is False else {**rates[name], **(spec or {})}
+    cfg.drift = DriftConfig(rates={k: v for k, v in rates.items() if v is not None}, **drift_raw)
+    if cfg.drift.mode not in ("inline", "external"):
+        raise ValueError("drift.mode must be 'inline' or 'external'")
+    alerts_raw = dict(data.get("alerts") or {})
+    sinks = [SinkConfig(**s) for s in (alerts_raw.pop("sinks", None) or [])]
+    cfg.alerts = AlertsConfig(sinks=sinks, **alerts_raw)
+    for sink in sinks:
+        if sink.type not in ("slack", "discord", "webhook"):
+            raise ValueError(f"alert sink type must be slack, discord or webhook, not {sink.type!r}")
+        if sink.min_severity not in ("info", "warning", "critical"):
+            raise ValueError("min_severity must be info, warning or critical")
 
     for chain in [*cfg.routes.values(), cfg.default_route]:
         for t in chain:
