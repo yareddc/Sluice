@@ -6,6 +6,11 @@ to the tenant's daily spend, and ships the event to a Redis stream (for the
 drift engine and dashboard) and/or a JSON log line. If the queue is full the
 event is dropped and counted rather than slowing the user's request.
 
+Drift scoring also happens here: the response summary the gateway attached
+(``_output``) is reduced to a few boolean features and dropped, so response
+text never reaches Redis or the log. When the drift engine runs inline, the
+event then goes through it and any alert is queued for the dispatcher.
+
 Breaker updates use :meth:`spawn`, which runs a coroutine as a tracked
 background task for the same reason.
 """
@@ -31,8 +36,12 @@ def _field(v: Any) -> str | int | float:
 
 
 class Telemetry:
-    def __init__(self, cfg: Config, redis: Any, budgets: Budgets, out=None):
+    def __init__(self, cfg: Config, redis: Any, budgets: Budgets, out=None, features: Any = None,
+                 drift: Any = None, alerts: Any = None):
         self.cfg = cfg
+        self.features = features  # FeatureExtractor, or None
+        self.drift = drift  # DriftEngine when running inline
+        self.alerts = alerts  # AlertDispatcher
         self.r = redis
         self.budgets = budgets
         self.out = out or sys.stdout
@@ -97,6 +106,9 @@ class Telemetry:
                 self.queue.task_done()
 
     async def _process(self, event: dict[str, Any]) -> None:
+        output = event.pop("_output", None)
+        if output is not None and self.features is not None:
+            event["drift"] = self.features.extract(output, event.get("prompt_tag"), event.get("finish_reason"))
         usage = event.get("usage") or {}
         pt = int(usage.get("prompt_tokens") or 0)
         ct = int(usage.get("completion_tokens") or 0)
@@ -118,6 +130,13 @@ class Telemetry:
             fields = {k: _field(v) for k, v in event.items() if v is not None}
             await self.r.xadd(self.cfg.telemetry_stream, fields,
                               maxlen=self.cfg.telemetry_stream_maxlen, approximate=True)
+        if self.drift is not None:
+            try:
+                for alert in self.drift.observe(event):
+                    if self.alerts is not None:
+                        self.alerts.submit(alert)
+            except Exception:
+                log.exception("drift scoring failed")
         if self.cfg.telemetry_log:
             self.out.write(json.dumps(event, default=str) + "\n")
             self.out.flush()

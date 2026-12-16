@@ -30,6 +30,7 @@ dev = [
 
 [project.scripts]
 sluice-gateway = "sluice.proxy.__main__:main"
+sluice-drift = "sluice.drift.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["sluice*"]

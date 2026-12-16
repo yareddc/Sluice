@@ -10,6 +10,9 @@ at runtime with ``POST /mock/config`` (JSON with the same keys, lower case):
 * ``MOCK_REPLY``       text to answer with
 * ``MOCK_CUT_AFTER``   close a stream after this many tokens (simulates a drop)
 
+``POST /mock/hook`` records any JSON body in ``app.state.hooks``: point an
+alert sink at it to see drift alerts in tests and demos.
+
 Run: ``uvicorn sluice.mock_upstream:app --port 9001``
 """
 from __future__ import annotations
@@ -39,6 +42,16 @@ def create_mock(**overrides: Any) -> FastAPI:
     app = FastAPI(title="Sluice mock upstream")
     app.state.cfg = {**_env(), **overrides}
     app.state.requests = []  # bodies received, for assertions
+    app.state.hooks = []  # alert webhook bodies received
+
+    @app.post("/mock/hook")
+    async def hook(request: Request) -> dict[str, Any]:
+        app.state.hooks.append({"body": await request.json(), "headers": dict(request.headers)})
+        return {"ok": True}
+
+    @app.get("/mock/hook")
+    async def hooks() -> list[dict[str, Any]]:
+        return app.state.hooks
 
     @app.post("/mock/config")
     async def set_config(request: Request) -> dict[str, Any]:

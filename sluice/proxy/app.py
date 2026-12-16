@@ -34,6 +34,9 @@ from .budget import BudgetDecision, Budgets
 from .config import Config, Provider, Target
 from .streaming import StreamStats
 from .telemetry import Telemetry
+from ..alerts import AlertDispatcher
+from ..drift.engine import DriftEngine, warm_up
+from ..drift.features import FeatureExtractor
 
 log = logging.getLogger("sluice.gateway")
 
@@ -62,7 +65,12 @@ class Gateway:
         self.http = http
         self.breaker = CircuitBreaker(redis, cfg.breaker)
         self.budgets = Budgets(redis, cfg)
-        self.telemetry = Telemetry(cfg, redis, self.budgets)
+        d = cfg.drift
+        self.alerts = AlertDispatcher(cfg.alerts, redis, http) if d.enabled else None
+        self.drift = DriftEngine(d) if d.enabled and d.mode == "inline" else None
+        features = FeatureExtractor(d.json_tags, d.refusal_patterns) if d.enabled else None
+        self.telemetry = Telemetry(cfg, redis, self.budgets, features=features, drift=self.drift,
+                                   alerts=self.alerts)
 
     # ---------------------------------------------------------------- helpers
     async def _budget(self, tenant: str | None) -> BudgetDecision:
@@ -136,6 +144,8 @@ class Gateway:
             "budget_action": decision.action,
             "attempts": [],
             "t_in": t_in,
+            "_shape": {"response_format": body.get("response_format"), "tools": bool(body.get("tools")),
+                       "tool_choice": body.get("tool_choice")},
         }
 
         # Breakers are checked lazily, one provider at a time, so a half-open
@@ -210,13 +220,21 @@ class Gateway:
         usage = data.get("usage") if isinstance(data, dict) else None
         finish = None
         chars = None
+        output: dict[str, Any] | None = None
         if isinstance(data, dict) and data.get("choices"):
             ch = data["choices"][0]
             finish = ch.get("finish_reason")
-            content = (ch.get("message") or {}).get("content")
+            msg = ch.get("message") or {}
+            content = msg.get("content")
             chars = len(content) if isinstance(content, str) else None
+            # Handed to the telemetry worker for drift scoring, then dropped.
+            calls = [{"name": (c.get("function") or {}).get("name") or "",
+                      "arguments": (c.get("function") or {}).get("arguments")}
+                     for c in (msg.get("tool_calls") or []) if isinstance(c, dict)]
+            output = {"content": content, "refusal": msg.get("refusal"), "tool_calls": calls}
         self._emit(ctx, provider=provider.name, model=target.model, status=resp.status_code,
-                   latency_ms=latency_ms, usage=usage, finish_reason=finish, output_chars=chars)
+                   latency_ms=latency_ms, usage=usage, finish_reason=finish, output_chars=chars,
+                   _output=output)
         return Response(resp.content, status_code=resp.status_code, headers=out_headers,
                         media_type="application/json")
 
@@ -251,7 +269,8 @@ class Gateway:
             return Response(content, status_code=resp.status_code, headers=out_headers,
                             media_type=resp.headers.get("content-type", "application/json"))
 
-        stats = StreamStats(t_sent=t_sent, strip_usage_chunk=inject)
+        stats = StreamStats(t_sent=t_sent, strip_usage_chunk=inject,
+                            capture_chars=self.cfg.drift.max_capture_chars if self.cfg.drift.enabled else 0)
         lines = resp.aiter_lines()
         buffered: list[str] = []
 
@@ -315,12 +334,18 @@ class Gateway:
                    latency_ms=(time.perf_counter() - stats.t_sent) * 1000,
                    ttft_ms=stats.ttft_ms, tpot_ms=stats.tpot_ms, usage=usage,
                    finish_reason=stats.finish_reason, output_chars=stats.output_chars,
-                   error=stats.error)
+                   error=stats.error,
+                   _output={"content": stats.content, "truncated": stats.truncated, "refusal": stats.refusal,
+                            "tool_calls": [stats.tool_calls[i] for i in sorted(stats.tool_calls)]}
+                   if stats.capture_chars else None)
 
-    def _emit(self, ctx: dict[str, Any], **fields: Any) -> None:
-        event = {k: v for k, v in ctx.items() if k != "t_in"}
+    def _emit(self, ctx: dict[str, Any], _output: dict[str, Any] | None = None, **fields: Any) -> None:
+        event = {k: v for k, v in ctx.items() if k != "t_in" and not k.startswith("_")}
         event.update(fields)
         event["fallback"] = bool(ctx["attempts"]) and fields.get("provider") is not None
+        if _output is not None:
+            # Private to the telemetry worker: scored for drift, never stored.
+            event["_output"] = {**ctx["_shape"], **_output}
         self.telemetry.emit(event)
 
     # ----------------------------------------------------------- admin API
@@ -336,6 +361,16 @@ class Gateway:
                                                 "dropped": self.telemetry.dropped,
                                                 "processed": self.telemetry.processed}}
 
+    def drift_status(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"enabled": self.cfg.drift.enabled, "mode": self.cfg.drift.mode}
+        if self.drift is not None:
+            out["observed"] = self.drift.observed
+            out["detectors"] = self.drift.snapshot()
+        if self.alerts is not None:
+            out["alerts"] = {"sent": self.alerts.sent, "suppressed": self.alerts.suppressed,
+                             "failed": self.alerts.failed, "dropped": self.alerts.dropped}
+        return out
+
 
 def create_app(cfg: Config, redis: Any = None, http: httpx.AsyncClient | None = None) -> FastAPI:
     owns_http = http is None
@@ -350,11 +385,22 @@ def create_app(cfg: Config, redis: Any = None, http: httpx.AsyncClient | None = 
             http = httpx.AsyncClient(limits=httpx.Limits(max_connections=500, max_keepalive_connections=100))
         gw = Gateway(cfg, redis, http)
         app.state.gateway = gw
+        if gw.alerts is not None:
+            gw.alerts.start()
+        if gw.drift is not None and cfg.telemetry_stream and cfg.drift.warmup_events:
+            # Rebuild baselines from recent history so a restart doesn't go blind.
+            try:
+                n, _ = await warm_up(gw.drift, redis, cfg.telemetry_stream, cfg.drift.warmup_events)
+                log.info("drift engine warmed up from %d events", n)
+            except Exception as e:
+                log.warning("drift warm-up skipped: %r", e)
         gw.telemetry.start()
         try:
             yield
         finally:
             await gw.telemetry.stop()
+            if gw.alerts is not None:
+                await gw.alerts.stop()
             if owns_http:
                 await http.aclose()
 
@@ -374,6 +420,13 @@ def create_app(cfg: Config, redis: Any = None, http: httpx.AsyncClient | None = 
         if not gw.authorized(request):
             return _error(401, "missing or invalid X-Sluice-Key", "unauthorized")
         return await gw.health()
+
+    @app.get("/sluice/drift")
+    async def drift(request: Request) -> Any:
+        gw: Gateway = request.app.state.gateway
+        if not gw.authorized(request):
+            return _error(401, "missing or invalid X-Sluice-Key", "unauthorized")
+        return gw.drift_status()
 
     @app.get("/sluice/spend/{tenant}")
     async def spend(tenant: str, request: Request) -> Any:

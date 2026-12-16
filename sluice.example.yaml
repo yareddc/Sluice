@@ -64,3 +64,26 @@ telemetry:
   redis_stream: sluice:telemetry     # for the drift engine / dashboard; null to disable
   redis_stream_maxlen: 100000
   queue_size: 10000                  # events dropped (and counted) beyond this
+
+# Behavioural drift detection (see README "Drift detection"). All optional.
+drift:
+  enabled: true
+  mode: inline                       # or external: run `sluice-drift` once for all replicas
+  json_tags: [extract-invoice]       # X-Prompt-Tags whose replies must be JSON
+  # refusal_patterns: ["\\bthat's outside what I can discuss\\b"]
+  rates:                             # per detector; `refusal: false` turns one off
+    json_invalid: { window: 100, baseline: 1000, min_delta: 0.05, ratio: 2.0, max_rate: 0.5 }
+    refusal: { min_delta: 0.05, cooldown_s: 900 }
+  verbosity: { window: 50, increase_pct: 0.30, z: 3.5 }   # per X-Prompt-Tag
+  latency: { window_s: 60, multiplier: 2.5, confirm_s: 120, min_delta_ms: 250 }
+  warmup_events: 5000                # rebuild baselines from the telemetry stream on start
+
+alerts:
+  dedupe_s: 900                      # same alert at most once per 15 min, across replicas
+  sinks:
+    - { type: slack, url_env: SLACK_WEBHOOK_URL }
+    - { type: discord, url_env: DISCORD_WEBHOOK_URL, min_severity: critical }
+    - type: webhook
+      url: https://ops.example.com/sluice
+      secret_env: SLUICE_WEBHOOK_SECRET   # adds X-Sluice-Signature: sha256=<hmac of body>
+      headers: { x-team: ml-platform }
