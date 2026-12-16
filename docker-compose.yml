@@ -2,14 +2,19 @@
 #   docker compose up --build        # gateway :8080, dashboard http://localhost:8090
 #   docker compose run --rm demo     # scripted outage -> local Ollama failover, side by side
 # The first `up` pulls llama3.2:1b (~1.3 GB) into the ollama volume for the local fallback.
+# Host port taken (e.g. a native Ollama on 11434)? Override: SLUICE_PORT, DASHBOARD_PORT, REDIS_PORT, OLLAMA_PORT.
+# Only the gateway service builds sluice:dev; the others reuse it. (If every
+# service had `build:`, Compose would build the same tag in parallel and fail
+# with 'image "sluice:dev": already exists'.)
 x-sluice: &sluice-image
-  build: .
   image: sluice:dev
+  pull_policy: never
 
 services:
   sluice:
-    <<: *sluice-image
-    ports: ["8080:8080"]
+    image: sluice:dev
+    build: .
+    ports: ["${SLUICE_PORT:-8080}:8080"]
     environment:
       SLUICE_CONFIG: /etc/sluice/sluice.yaml
     volumes:
@@ -23,7 +28,7 @@ services:
   dashboard:
     <<: *sluice-image
     command: ["python", "-m", "sluice.dashboard", "--host", "0.0.0.0", "--port", "8090"]
-    ports: ["8090:8090"]
+    ports: ["${DASHBOARD_PORT:-8090}:8090"]
     environment:
       SLUICE_CONFIG: /etc/sluice/sluice.yaml
       SLUICE_GATEWAY_URL: http://sluice:8080
@@ -33,7 +38,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    ports: ["6379:6379"]
+    ports: ["${REDIS_PORT:-6379}:6379"]
 
   mock-primary:
     <<: *sluice-image
@@ -49,8 +54,12 @@ services:
 
   ollama:
     image: ollama/ollama:latest
-    ports: ["11434:11434"]
-    volumes: [ollama:/root/.ollama]
+    ports: ["${OLLAMA_PORT:-11434}:11434"]
+    volumes:
+      - ollama:/root/.ollama
+      - ./deploy/certs:/etc/ssl/sluice-extra:ro   # extra root CAs, see deploy/certs/README.md
+    environment:
+      SSL_CERT_DIR: /etc/ssl/certs:/etc/ssl/sluice-extra
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 2s
