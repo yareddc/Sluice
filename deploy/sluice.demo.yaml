@@ -1,0 +1,40 @@
+# Demo config for docker-compose: two mock "cloud" providers and a local
+# Ollama. Flip the mocks into an outage with:
+#   curl -XPOST localhost:9001/mock/config -d '{"status": 503}'
+providers:
+  primary:
+    base_url: http://mock-primary:9001/v1
+    api_key: demo
+    ttft_timeout_s: 3
+  secondary:
+    base_url: http://mock-secondary:9002/v1
+    api_key: demo
+  local:
+    base_url: http://ollama:11434/v1
+    api_key: ollama
+    local: true
+
+routes:
+  gpt-4o:
+    - primary:gpt-4o
+    - secondary:gpt-4o
+    - local:llama3.2:1b
+
+downgrades:
+  gpt-4o: gpt-4o-mini
+
+budgets:
+  default: { soft_usd_per_day: 5, hard_usd_per_day: 20, hard_action: local }
+
+breaker:
+  window_s: 60
+  min_requests: 5
+  error_rate_threshold: 0.5
+  open_s: 15
+
+# Illustrative USD per 1M tokens. Check your provider's price sheet.
+pricing:
+  gpt-4o: { input: 2.50, output: 10.00 }
+  gpt-4o-mini: { input: 0.15, output: 0.60 }
+
+redis_url: redis://redis:6379/0
