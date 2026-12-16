@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sluice dashboard</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --ring: rgba(11,11,11,0.10); --wash: rgba(11,11,11,0.04);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+  --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d; --good-text: #006c10;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --ring: rgba(255,255,255,0.10); --wash: rgba(255,255,255,0.05);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+    --good-text: #53c556;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 16px 24px; }
+header h1 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+.conn { display: flex; gap: 12px; color: var(--ink-2); font-size: 13px; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; }
+.spacer { flex: 1; }
+.seg { display: inline-flex; border: 1px solid var(--ring); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.seg button { border: 0; background: none; color: var(--ink-2); padding: 5px 11px; font: inherit; font-size: 13px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--wash); color: var(--ink); font-weight: 600; }
+.updated { color: var(--ink-2); font-size: 13px; min-width: 110px; text-align: right; }
+main { padding: 0 24px 32px; display: grid; grid-template-columns: repeat(12, 1fr); gap: 16px; }
+.card { background: var(--surface); border: 1px solid var(--ring); border-radius: 12px; padding: 16px 18px; min-width: 0; }
+.card h2 { font-size: 14px; font-weight: 600; margin: 0 0 2px; }
+.card .sub { color: var(--ink-2); font-size: 12.5px; margin: 0 0 12px; }
+.span-12 { grid-column: span 12; } .span-8 { grid-column: span 8; } .span-4 { grid-column: span 4; } .span-6 { grid-column: span 6; }
+@media (max-width: 1100px) { .span-8, .span-4, .span-6 { grid-column: span 12; } }
+.kpis { grid-column: span 12; display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; }
+@media (max-width: 1100px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+.kpi .label { color: var(--ink-2); font-size: 13px; }
+.kpi .value { font-size: 30px; font-weight: 650; letter-spacing: -0.02em; margin: 2px 0; }
+.kpi .note { color: var(--ink-2); font-size: 12.5px; }
+.kpi.hero .value { color: var(--good-text); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--ink-2); margin-bottom: 6px; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+svg text { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart { position: relative; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--ring); border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(0,0,0,0.12); padding: 7px 10px; font-size: 12.5px; white-space: nowrap; display: none; z-index: 5; }
+.tip b { font-weight: 600; } .tip .row { display: flex; gap: 8px; justify-content: space-between; } .tip .row span:last-child { font-variant-numeric: tabular-nums; }
+.badge { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--wash); white-space: nowrap; }
+.badge i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.prov { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 10px 0; border-top: 1px solid var(--grid); }
+.prov:first-of-type { border-top: 0; padding-top: 2px; }
+.prov .name { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.prov .meta { grid-column: span 2; color: var(--ink-2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.prov .reason { grid-column: span 2; font-size: 12.5px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; color: var(--ink-2); font-weight: 500; font-size: 12px; padding: 4px 8px 6px 0; border-bottom: 1px solid var(--grid); }
+td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--grid); vertical-align: middle; }
+tr:last-child td { border-bottom: 0; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.muted { color: var(--ink-2); }
+.path { display: inline-flex; flex-wrap: wrap; gap: 3px; align-items: center; }
+.hop { font-size: 12px; padding: 0 6px; border-radius: 5px; border: 1px solid var(--ring); }
+.hop.bad { text-decoration: line-through; color: var(--ink-2); }
+.hop.ok { font-weight: 600; }
+.arrow { color: var(--ink-2); font-size: 11px; }
+.tenant { display: grid; grid-template-columns: minmax(80px, 140px) 1fr 70px; gap: 4px 12px; align-items: center; padding: 7px 0; border-top: 1px solid var(--grid); }
+.tenant:first-of-type { border-top: 0; }
+.tenant .tname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tenant .bar { height: 10px; border-radius: 0 4px 4px 0; background: var(--s1); min-width: 2px; }
+.tenant .amt { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.tenant .detail { grid-column: 2 / span 2; color: var(--ink-2); font-size: 12px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.meter { position: relative; width: 120px; height: 6px; background: var(--grid); border-radius: 3px; }
+.meter .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--ink-2); }
+.meter .tick { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--ink); }
+.alert { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 10px; padding: 8px 0; border-top: 1px solid var(--grid); align-items: baseline; }
+.alert:first-of-type { border-top: 0; }
+.alert .what { font-weight: 600; }
+.alert .summary { grid-column: 2 / span 2; color: var(--ink-2); font-size: 12.5px; }
+.empty { color: var(--ink-2); padding: 18px 0; text-align: center; font-size: 13px; }
+.banner { grid-column: span 12; border: 1px solid var(--ring); border-left: 4px solid var(--critical); background: var(--surface); border-radius: 10px; padding: 10px 14px; display: none; }
+.scroll { overflow-x: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Sluice</h1>
+  <div class="conn" id="conn"></div>
+  <div class="spacer"></div>
+  <div class="seg" id="windows" role="group" aria-label="Time window"></div>
+  <div class="updated" id="updated">Loading…</div>
+</header>
+<main>
+  <div class="banner" id="banner"></div>
+  <section class="kpis" id="kpis"></section>
+
+  <section class="card span-8">
+    <h2>Traffic by provider</h2>
+    <p class="sub">Requests per interval, by the provider that answered. Failed means every provider in the chain failed.</p>
+    <div class="legend" id="traffic-legend"></div>
+    <div class="chart" id="traffic"></div>
+  </section>
+  <section class="card span-4">
+    <h2>Provider health</h2>
+    <p class="sub">Live circuit breaker state over the last minute</p>
+    <div id="health"></div>
+  </section>
+
+  <section class="card span-8">
+    <h2>Time to first token, p95</h2>
+    <p class="sub">Streamed requests, per interval, by provider</p>
+    <div class="legend" id="ttft-legend"></div>
+    <div class="chart" id="ttft"></div>
+  </section>
+  <section class="card span-4">
+    <h2>Drift detectors</h2>
+    <p class="sub" id="drift-sub">Behavioural checks on every response</p>
+    <div id="drift"></div>
+  </section>
+
+  <section class="card span-6">
+    <h2>Spend by customer</h2>
+    <p class="sub">Spend in this window. The meter shows today's spend against the hard cap, with the soft cap marked.</p>
+    <div id="tenants"></div>
+  </section>
+  <section class="card span-6">
+    <h2>Drift alerts</h2>
+    <p class="sub">Most recent first, as sent to Slack, Discord or webhooks</p>
+    <div id="alerts"></div>
+  </section>
+
+  <section class="card span-12">
+    <h2>Recent requests</h2>
+    <p class="sub">Route shows every provider tried; struck-through hops failed and were retried without the client seeing them.</p>
+    <div class="scroll" id="recent"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const WINDOWS = [[300, "5m"], [900, "15m"], [3600, "1h"], [21600, "6h"], [86400, "24h"]];
+const params = new URLSearchParams(location.search);
+let windowS = Number(params.get("window")) || 900;
+const key = params.get("key");
+let last = null, lastAt = 0;
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const usd = (v) => {
+  v = v || 0;
+  if (v === 0) return "$0";
+  if (Math.abs(v) < 1) return "$" + v.toFixed(4);
+  if (Math.abs(v) < 100) return "$" + v.toFixed(2);
+  return "$" + Math.round(v).toLocaleString();
+};
+const ms = (v) => v == null ? "–" : v >= 1000 ? (v / 1000).toFixed(2) + " s" : Math.round(v) + " ms";
+const num = (v) => (v || 0).toLocaleString();
+const pct = (v) => (v * 100).toFixed(v > 0 && v < 0.1 ? 1 : 0) + "%";
+const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: windowS <= 900 ? "2-digit" : undefined });
+const ago = (t) => { const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? Math.round(s) + "s ago" : s < 3600 ? Math.round(s / 60) + "m ago" : Math.round(s / 3600) + "h ago"; };
+
+// Fixed slot per provider, in config order, so a provider keeps its colour when others come and go.
+const color = (d, p) => `var(--s${(d.providers.indexOf(p) % 8) + 1})`;
+const STATUS = {
+  closed: ["var(--good)", "Healthy"], half_open: ["var(--warning)", "Probing"], open: ["var(--critical)", "Tripped"],
+  unknown: ["var(--ink-2)", "Unknown"], ok: ["var(--good)", "OK"], firing: ["var(--critical)", "Firing"],
+  resolved: ["var(--good)", "Resolved"], critical: ["var(--critical)", "Critical"], warning: ["var(--warning)", "Warning"],
+};
+const badge = (s, label) => { const [c, l] = STATUS[s] || STATUS.unknown; return `<span class="badge"><i style="background:${c}"></i>${esc(label || l)}</span>`; };
+
+function renderWindows() {
+  $("windows").innerHTML = WINDOWS.map(([s, l]) => `<button data-w="${s}" aria-pressed="${s === windowS}">${l}</button>`).join("");
+  $("windows").onclick = (e) => {
+    const w = Number(e.target.dataset.w); if (!w) return;
+    windowS = w; params.set("window", w); history.replaceState(null, "", "?" + params); renderWindows(); refresh();
+  };
+}
+
+function legend(el, items) {
+  el.innerHTML = items.map(([c, l]) => `<span><span class="sw" style="background:${c}"></span>${esc(l)}</span>`).join("");
+}
+
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), n = v / p;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
+}
+
+// Shared frame: y gridlines, x time ticks, hover band and tooltip.
+function frame(el, d, yMax, fmtY, draw, tipFor) {
+  const W = Math.max(320, el.clientWidth), H = 220, L = 46, R = 12, T = 8, B = 24;
+  const pw = W - L - R, ph = H - T - B, n = d.traffic.length, bw = pw / n;
+  const x = (i) => L + i * bw, y = (v) => T + ph - (v / yMax) * ph;
+  let s = `<svg width="${W}" height="${H}" role="img">`;
+  for (let k = 0; k <= 4; k++) {
+    const v = (yMax * k) / 4, yy = y(v);
+    s += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="${k ? "var(--grid)" : "var(--axis)"}" />`;
+    s += `<text x="${L - 6}" y="${yy + 4}" text-anchor="end">${fmtY(v)}</text>`;
+  }
+  const every = Math.ceil(n / 6);
+  for (let i = 0; i < n; i += every) s += `<text x="${x(i)}" y="${H - 6}">${clock(d.traffic[i].t)}</text>`;
+  s += draw(x, y, bw);
+  s += `<rect id="${el.id}-hl" x="0" y="${T}" width="${bw}" height="${ph}" fill="var(--wash)" style="display:none" />`;
+  s += `<rect x="${L}" y="${T}" width="${pw}" height="${ph}" fill="transparent" data-hit="1" />`;
+  s += `</svg><div class="tip"></div>`;
+  el.innerHTML = s;
+  const svg = el.querySelector("svg"), tip = el.querySelector(".tip"), hl = el.querySelector(`#${el.id}-hl`);
+  svg.onmousemove = (e) => {
+    const r = svg.getBoundingClientRect(), mx = e.clientX - r.left;
+    const i = Math.floor((mx - L) / bw);
+    if (i < 0 || i >= n) { tip.style.display = hl.style.display = "none"; return; }
+    hl.setAttribute("x", x(i)); hl.style.display = "";
+    tip.innerHTML = tipFor(i); tip.style.display = "block";
+    const tw = tip.offsetWidth;
+    tip.style.left = Math.min(W - tw - 4, Math.max(4, mx + 14)) + "px"; tip.style.top = "10px";
+  };
+  svg.onmouseleave = () => { tip.style.display = hl.style.display = "none"; };
+}
+
+function tipHead(d, i) {
+  const t = d.traffic[i].t;
+  return `<b>${clock(t)} – ${clock(t + d.bucket_s)}</b>`;
+}
+
+function renderTraffic(d) {
+  const series = [...d.providers.map((p) => [p, color(d, p), p + (d.local_providers.includes(p) && !/local/i.test(p) ? " (local)" : "")]),
+    ["failed", "var(--critical)", "Failed"]];
+  const shown = series.filter(([k]) => d.traffic.some((b) => b[k] > 0));
+  legend($("traffic-legend"), (shown.length ? shown : series.slice(0, -1)).map(([, c, l]) => [c, l]));
+  const yMax = niceMax(Math.max(1, ...d.traffic.map((b) => series.reduce((a, [k]) => a + (b[k] || 0), 0))));
+  frame($("traffic"), d, yMax, (v) => (v % 1 ? v.toFixed(1) : v),
+    (x, y, bw) => {
+      let s = "";
+      d.traffic.forEach((b, i) => {
+        let acc = 0; const segs = series.filter(([k]) => b[k] > 0);
+        segs.forEach(([k, c], j) => {
+          const y0 = y(acc), y1 = y(acc + b[k]); acc += b[k];
+          const h = Math.max(0, y0 - y1 - (j ? 2 : 0)), w = Math.max(1, bw - 2), xx = x(i) + 1;
+          if (j === segs.length - 1 && h > 4) {
+            const r = Math.min(3, w / 2);
+            s += `<path d="M${xx},${y0}V${y1 + r}q0,-${r} ${r},-${r}h${w - 2 * r}q${r},0 ${r},${r}V${y0}Z" fill="${c}" />`;
+          } else s += `<rect x="${xx}" y="${y1}" width="${w}" height="${h}" fill="${c}" />`;
+        });
+      });
+      return s;
+    },
+    (i) => {
+      const b = d.traffic[i], rows = series.filter(([k]) => b[k] > 0);
+      return tipHead(d, i) + (rows.length ? rows.map(([k, c, l]) => `<div class="row"><span><span class="sw" style="background:${c}"></span>${esc(l)}</span><span>${b[k]}</span></div>`).join("") : `<div class="muted">No requests</div>`);
+    });
+}
+
+function renderTtft(d) {
+  const ps = d.providers.filter((p) => d.ttft_p95.some((b) => b[p] != null));
+  legend($("ttft-legend"), ps.map((p) => [color(d, p), p]));
+  const yMax = niceMax(Math.max(100, ...d.ttft_p95.flatMap((b) => ps.map((p) => b[p] || 0))));
+  frame($("ttft"), d, yMax, (v) => (v >= 1000 ? v / 1000 + "s" : v + ""),
+    (x, y, bw) => {
+      let s = "";
+      ps.forEach((p) => {
+        let path = "", pen = false, lastPt = null;
+        d.ttft_p95.forEach((b, i) => {
+          const v = b[p];
+          if (v == null) { pen = false; return; }
+          const px = x(i) + bw / 2, py = y(v);
+          path += (pen ? "L" : "M") + px.toFixed(1) + "," + py.toFixed(1); pen = true; lastPt = [px, py];
+          s += `<circle cx="${px}" cy="${py}" r="2.5" fill="${color(d, p)}" />`;
+        });
+        s = `<path d="${path}" fill="none" stroke="${color(d, p)}" stroke-width="2" stroke-linejoin="round" />` + s;
+      });
+      return s;
+    },
+    (i) => {
+      const b = d.ttft_p95[i], rows = ps.filter((p) => b[p] != null);
+      return tipHead(d, i) + (rows.length ? rows.map((p) => `<div class="row"><span><span class="sw" style="background:${color(d, p)}"></span>${esc(p)}</span><span>${ms(b[p])}</span></div>`).join("") : `<div class="muted">No streamed requests</div>`);
+    });
+  if (!ps.length) $("ttft").insertAdjacentHTML("beforeend", `<div class="empty" style="position:absolute;inset:60px 0 auto">No streamed requests in this window</div>`);
+}
+
+function renderKpis(d) {
+  const t = d.totals, ok = t.requests - t.failed;
+  const tiles = [
+    ["Spend", usd(t.spend_usd), t.unpriced ? `${num(t.unpriced)} requests had no price set` : `across ${num(d.tenants.length)} customers`],
+    ["Saved by Sluice", usd(t.saved_usd), `${usd(t.saved_downgrade_usd)} from budget downgrades · ${usd(t.saved_fallback_usd)} from failover`, "hero"],
+    ["Requests", num(t.requests), t.requests ? `${pct(ok / t.requests)} answered · ${num(t.failed)} failed` : "none in this window"],
+    ["Rescued by failover", num(t.rescued), `${num(t.local_served)} answered by a local model · ${num(t.downgraded)} downgraded`],
+    ["Time to first token, p95", ms(t.ttft_p95_ms), "streamed requests, all providers"],
+  ];
+  $("kpis").innerHTML = tiles.map(([l, v, n, cls]) => `<div class="card kpi ${cls || ""}"><div class="label">${l}</div><div class="value">${v}</div><div class="note">${n}</div></div>`).join("");
+}
+
+function renderHealth(d) {
+  if (!d.health) { $("health").innerHTML = `<div class="empty">Gateway unreachable, so live breaker state is unavailable.</div>`; return; }
+  $("health").innerHTML = Object.values(d.health).map((h) => {
+    const base = h.ttft_baseline_ms ? ` vs ${ms(h.ttft_baseline_ms)} baseline` : "";
+    const local = d.local_providers.includes(h.provider) && !/local/i.test(h.provider) ? ` <span class="muted" style="font-weight:400">local</span>` : "";
+    return `<div class="prov"><div class="name"><span class="sw" style="background:${color(d, h.provider)}"></span>${esc(h.provider)}${local}</div>
+      <div>${badge(h.state)}</div>
+      <div class="meta">${num(h.requests)} req · ${h.requests ? pct(h.error_rate) : "–"} errors · p95 TTFT ${ms(h.ttft_p95_ms)}${base}</div>
+      ${h.open_reason && h.state !== "closed" ? `<div class="reason">${esc(h.open_reason)}</div>` : ""}</div>`;
+  }).join("");
+}
+
+function detectorValue(x) {
+  if (x.rate !== undefined) return [x.rate == null ? "–" : pct(x.rate), x.baseline_rate == null ? "–" : pct(x.baseline_rate)];
+  if (x.p95_ms !== undefined) return [ms(x.p95_ms), ms(x.baseline_p95_ms)];
+  if (x.mean !== undefined) return [x.mean == null ? "–" : Math.round(x.mean) + " tok", x.baseline_mean == null ? "–" : Math.round(x.baseline_mean) + " tok"];
+  return ["–", "–"];
+}
+
+function renderDrift(d) {
+  const dr = d.drift;
+  if (!dr) { $("drift").innerHTML = `<div class="empty">Gateway unreachable.</div>`; return; }
+  if (!dr.enabled) { $("drift").innerHTML = `<div class="empty">Drift detection is off in the gateway config.</div>`; return; }
+  const dets = dr.detectors || [];
+  $("drift-sub").textContent = dr.mode === "external" ? "Detectors run in the external drift worker; see alerts"
+    : `${num(dr.observed || 0)} responses scored by this gateway`;
+  if (!dets.length) { $("drift").innerHTML = `<div class="empty">No detectors yet. They start once traffic arrives.</div>`; return; }
+  // Firing first, then detectors that have a reading, then the rest.
+  const hasValue = (x) => detectorValue(x)[0] !== "–";
+  const sorted = [...dets].sort((a, b) => (b.state === "firing") - (a.state === "firing") ||
+    hasValue(b) - hasValue(a) || a.kind.localeCompare(b.kind) || a.key.localeCompare(b.key));
+  const firing = sorted.filter((x) => x.state === "firing").length;
+  $("drift-sub").textContent += ` · ${firing ? firing + " firing" : "all clear"} across ${sorted.length} checks`;
+  $("drift").innerHTML = `<table><thead><tr><th>Check</th><th>Now</th><th>Baseline</th><th></th></tr></thead><tbody>` +
+    sorted.slice(0, 7).map((x) => {
+      const [now, base] = detectorValue(x);
+      return `<tr><td><div style="font-weight:600">${esc(x.kind.replace(/_/g, " "))}</div><div class="muted" style="font-size:12px">${esc(x.key)}</div></td>
+        <td class="num">${now}</td><td class="num muted">${base}</td><td>${badge(x.state)}</td></tr>`;
+    }).join("") + `</tbody></table>` + (sorted.length > 7 ? `<div class="muted" style="font-size:12px;margin-top:6px">${sorted.length - 7} more not shown</div>` : "");
+}
+
+function renderTenants(d) {
+  const ts = d.tenants.slice(0, 12);
+  if (!ts.length) { $("tenants").innerHTML = `<div class="empty">No requests in this window.</div>`; return; }
+  const max = Math.max(...ts.map((t) => t.spend_usd), 1e-9);
+  $("tenants").innerHTML = ts.map((t) => {
+    let meter = "", state = "";
+    if (t.today_usd != null && (t.soft_usd_per_day != null || t.hard_usd_per_day != null)) {
+      const cap = t.hard_usd_per_day ?? t.soft_usd_per_day, f = Math.min(1, t.today_usd / cap);
+      const soft = t.soft_usd_per_day != null && t.hard_usd_per_day != null ? `<span class="tick" style="left:calc(${(t.soft_usd_per_day / cap) * 100}% - 1px)"></span>` : "";
+      meter = `<span class="meter" title="today ${usd(t.today_usd)} of ${usd(cap)}"><span class="fill" style="width:${f * 100}%"></span>${soft}</span>
+        <span>today ${usd(t.today_usd)} of ${usd(cap)}</span>`;
+      if (t.hard_usd_per_day != null && t.today_usd >= t.hard_usd_per_day) state = badge("critical", "Over hard cap");
+      else if (t.soft_usd_per_day != null && t.today_usd >= t.soft_usd_per_day) state = badge("warning", "Downgrading");
+    }
+    const extra = [`${num(t.requests)} req`, t.downgraded ? `${num(t.downgraded)} downgraded` : "", t.saved_usd ? `${usd(t.saved_usd)} saved` : ""].filter(Boolean).join(" · ");
+    return `<div class="tenant"><div class="tname" title="${esc(t.tenant_id)}">${esc(t.tenant_id)}</div>
+      <div><div class="bar" style="width:${(t.spend_usd / max) * 100}%"></div></div><div class="amt">${usd(t.spend_usd)}</div>
+      <div class="detail">${meter}<span>${extra}</span>${state}</div></div>`;
+  }).join("") + (d.tenants.length > 12 ? `<div class="muted" style="font-size:12px;margin-top:6px">${d.tenants.length - 12} more customers not shown</div>` : "");
+}
+
+function renderAlerts(d) {
+  if (!d.alerts.length) { $("alerts").innerHTML = `<div class="empty">No drift alerts yet.</div>`; return; }
+  $("alerts").innerHTML = d.alerts.slice(0, 10).map((a) => `<div class="alert">
+    <div>${a.status === "resolved" ? badge("resolved") : badge(a.severity)}</div>
+    <div class="what">${esc((a.kind || "").replace(/_/g, " "))} on ${esc(a.key)}</div>
+    <div class="muted" style="font-size:12px">${a.ts ? ago(a.ts) : ""}</div>
+    <div class="summary">${esc(a.summary)}</div></div>`).join("");
+}
+
+function renderRecent(d) {
+  if (!d.recent.length) { $("recent").innerHTML = `<div class="empty">No requests in this window.</div>`; return; }
+  const route = (r) => `<span class="path">` + r.path.map((h, i) =>
+    (i ? `<span class="arrow">→</span>` : "") + `<span class="hop ${h.ok ? "ok" : "bad"}" title="${esc(h.outcome)}">${esc(h.provider)}</span>`).join("") +
+    (r.failed ? ` <span class="arrow">→</span> ${badge("critical", "Failed")}` : "") + `</span>`;
+  $("recent").innerHTML = `<table><thead><tr><th>Time</th><th>Customer</th><th>Asked for</th><th>Answered by</th><th>Route</th>
+    <th class="num">TTFT</th><th class="num">Latency</th><th class="num">Cost</th><th class="num">Saved</th></tr></thead><tbody>` +
+    d.recent.map((r) => `<tr><td class="muted">${clock(r.ts)}</td><td>${esc(r.tenant_id || "–")}</td><td>${esc(r.requested_model)}</td>
+      <td>${r.failed ? `<span class="muted">${r.status ? "HTTP " + Math.round(r.status) : "–"}</span>` : esc(r.model)}${r.downgraded ? ` <span class="muted">(downgraded)</span>` : ""}</td>
+      <td>${route(r)}</td><td class="num">${ms(r.ttft_ms)}</td><td class="num">${ms(r.latency_ms)}</td>
+      <td class="num">${r.cost_usd == null ? "–" : usd(r.cost_usd)}</td><td class="num">${r.saved_usd ? usd(r.saved_usd) : ""}</td></tr>`).join("") + `</tbody></table>`;
+}
+
+function renderConn(d) {
+  const item = (ok, l) => `<span><span class="dot" style="background:${ok ? "var(--good)" : "var(--critical)"}"></span>${l} ${ok ? "connected" : "unreachable"}</span>`;
+  $("conn").innerHTML = item(d.gateway_ok, "Gateway") + item(d.redis_ok, "Redis") +
+    (d.telemetry && d.telemetry.dropped ? `<span>${num(d.telemetry.dropped)} telemetry events dropped</span>` : "");
+  const b = $("banner");
+  const msgs = [];
+  if (!d.redis_ok) msgs.push("Redis is unreachable: spend, traffic and alerts can't be read.");
+  if (d.truncated) msgs.push("This window has more events than the dashboard reads at once; totals cover the most recent ones only.");
+  b.style.display = msgs.length ? "block" : "none"; b.textContent = msgs.join(" ");
+}
+
+function render(d) {
+  renderConn(d); renderKpis(d); renderTraffic(d); renderHealth(d); renderTtft(d);
+  renderDrift(d); renderTenants(d); renderAlerts(d); renderRecent(d);
+}
+
+async function refresh() {
+  try {
+    const q = new URLSearchParams({ window: windowS }); if (key) q.set("key", key);
+    const r = await fetch("api/summary?" + q);
+    if (!r.ok) throw new Error(r.status === 401 ? "Add ?key=<gateway key> to the URL" : "HTTP " + r.status);
+    last = await r.json(); lastAt = Date.now(); render(last);
+  } catch (e) {
+    $("updated").textContent = "Update failed: " + e.message;
+  }
+}
+
+renderWindows();
+refresh();
+setInterval(refresh, 2000);
+setInterval(() => { if (lastAt) $("updated").textContent = "Live · updated " + Math.round((Date.now() - lastAt) / 1000) + "s ago"; }, 500);
+let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => last && render(last), 150); });
+</script>
+</body>
+</html>

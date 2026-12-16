@@ -9,6 +9,7 @@ Point your OpenAI client at Sluice and every request gets:
 - **Per-tenant budgets**: over the soft cap, requests are silently downgraded to a cheaper model; over the hard cap, they go to local models only (or get a 429).
 - **Streaming metrics**: TTFT and TPOT for `stream=True`, measured at the gateway.
 - **Async telemetry**: cost, latency and routing for every request, sent to a Redis stream and stdout without touching the request path.
+- **A dashboard** with spend by customer, money saved by downgrades and failover, provider health, and drift.
 - **Behavioural drift alerts**: invalid JSON, schema violations, refusals, empty tool calls, output-length jumps per prompt and TTFT degradation, even when every response is `200 OK`. Alerts go to Slack, Discord or any webhook, deduplicated across replicas.
 
 Measured gateway overhead before the upstream call, with Redis on localhost: about 1.2 ms median, 1.6 ms p95.
@@ -36,8 +37,8 @@ with sluice.context(tenant_id=org.id, prompt_tag="summarize-v3"):
 ## Run it
 
 ```bash
-docker compose up --build
-docker compose exec ollama ollama pull llama3.2:1b   # once, for the local fallback
+docker compose up --build              # gateway on :8080, dashboard on http://localhost:8090
+docker compose run --rm demo           # the scripted outage demo, below
 
 curl localhost:8080/v1/chat/completions -H 'X-Tenant-ID: acme' -H 'content-type: application/json' \
   -d '{"model": "gpt-4o", "stream": true, "messages": [{"role": "user", "content": "hi"}]}' -i
@@ -47,12 +48,52 @@ curl -XPOST localhost:9001/mock/config -d '{"status": 503}'
 curl localhost:8080/sluice/health
 ```
 
-The compose stack runs the gateway, Redis, two mock providers (`sluice/mock_upstream.py`) and Ollama, with `deploy/sluice.demo.yaml`. For real providers, start from `sluice.example.yaml`:
+The compose stack runs the gateway, the dashboard, Redis, two mock providers (`sluice/mock_upstream.py`) and Ollama, with `deploy/sluice.demo.yaml`. The first `up` pulls `llama3.2:1b` (about 1.3 GB) for the local fallback. For real providers, start from `sluice.example.yaml`:
 
 ```bash
 pip install ".[gateway]"
 SLUICE_CONFIG=sluice.yaml OPENAI_API_KEY=... python -m sluice.proxy --port 8080
+SLUICE_CONFIG=sluice.yaml python -m sluice.dashboard --gateway http://localhost:8080   # :8090
 ```
+
+## Failover demo
+
+`docker compose run --rm demo` sends the same streamed requests two ways, twice a second: straight to the primary provider, and through Sluice. Partway through, both cloud providers go down (the primary returns 503, the backup 429), then come back:
+
+```
+  time   Direct to primary (no Sluice)                Through Sluice
+
+── All providers healthy ──────────────────────────────────────────────
+   1.5s  ✓ primary · TTFT 125 ms                       ✓ primary · gpt-4o · TTFT 126 ms
+
+── Cloud outage: primary returns 503, backup returns 429 ──────────────
+   2.0s  ✗ HTTP 503 Service Unavailable                ✓ local · llama3.2:1b · TTFT 77 ms · failover x2
+   5.5s  ✗ HTTP 503 Service Unavailable                ✓ local · llama3.2:1b · TTFT 71 ms · failover x1
+
+── Providers back: Sluice probes the primary and moves traffic back ───
+  26.6s  ✓ primary · TTFT 125 ms                       ✓ primary · gpt-4o · TTFT 127 ms
+
+Result
+  Direct to primary: 56/84 answered (67%)
+  Through Sluice:    84/84 answered (100%)  ·  answered by primary 43, local 34, secondary 7
+```
+
+Once the breakers trip, Sluice stops trying the dead providers and goes straight to the local model (`failover x1`, then none). After the outage it probes them back in. Keep the dashboard open next to it to watch traffic shift, the breakers trip and recover, and `globex`, which has a tiny daily cap in the demo config, get downgraded to `gpt-4o-mini`. Add `--refusals 30` for a fourth phase where the primary keeps answering `200 OK` but starts refusing, and a refusal drift alert fires. Phase lengths and request rate are flags (`python -m sluice.demo --help`); the outage is staged through the mocks' `/mock/config`, so the demo only runs against the mock providers.
+
+## Dashboard
+
+![Sluice dashboard](docs/dashboard.png)
+
+`python -m sluice.dashboard` (or the `dashboard` compose service) serves one page that refreshes every 2 seconds, for the last 5 minutes to 24 hours:
+
+- **Spend, savings, requests, rescues, p95 TTFT** across the window. Savings split into budget downgrades and failover to cheaper models, each priced against the model the client asked for. A request counts as rescued when a provider other than the first in its route answered, including when the first was skipped because its breaker was already open.
+- **Spend by customer**, with today's spend against each tenant's soft and hard caps, and whether they're being downgraded.
+- **Traffic by provider** over time, so a failover shows as a colour change, and **p95 time to first token** per provider.
+- **Provider health**: live breaker state, error rate and p95 TTFT against baseline, from the gateway's `/sluice/health`.
+- **Drift detectors** with current value against baseline (`/sluice/drift`), and the **alert history** from the `sluice:alerts` stream.
+- **Recent requests** with the route each one took, failed hops included.
+
+It reads the `sluice:telemetry` stream directly (up to 50,000 events per refresh), so it needs the same config file and Redis as the gateway, plus the gateway's URL for live state. If the gateway is down, the Redis panels keep working. If `gateway_keys` is set, open it as `http://localhost:8090/?key=<key>`.
 
 ## What the client sees
 
@@ -129,6 +170,8 @@ sluice/drift/detectors.py  rolling windows, baselines, hysteresis, cooldowns
 sluice/drift/engine.py     detectors per model / prompt tag, stream replay
 sluice/drift/__main__.py   standalone drift worker for multi-replica setups
 sluice/alerts.py           Slack / Discord / webhook dispatcher with dedupe
+sluice/dashboard/          dashboard server (summary.py aggregates the streams) and its one static page
+sluice/demo.py             side-by-side outage and local-failover demo
 sluice/mock_upstream.py    fake OpenAI server for tests and demos
 ```
 
@@ -143,4 +186,4 @@ Tests run against real mock upstream servers (so timing is real) and fakeredis.
 
 ## Not yet
 
-Sampled semantic (embedding) drift and the dashboard are next. Pricing in the example configs is illustrative: set it from your providers' current price sheets.
+Sampled semantic (embedding) drift is next. The dashboard aggregates raw events on each refresh, which is fine up to tens of thousands of requests per window; past that it wants rollups (or ClickHouse). Pricing in the example configs is illustrative: set it from your providers' current price sheets.

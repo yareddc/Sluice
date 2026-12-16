@@ -1,28 +1,48 @@
-# Local stack: gateway + Redis + two mock providers + Ollama.
-#   docker compose up --build
-#   docker compose exec ollama ollama pull llama3.2:1b    # once, for the local fallback
+# Local stack: gateway + dashboard + Redis + two mock providers + Ollama.
+#   docker compose up --build        # gateway :8080, dashboard http://localhost:8090
+#   docker compose run --rm demo     # scripted outage -> local Ollama failover, side by side
+# The first `up` pulls llama3.2:1b (~1.3 GB) into the ollama volume for the local fallback.
+x-sluice: &sluice-image
+  build: .
+  image: sluice:dev
+
 services:
   sluice:
-    build: .
+    <<: *sluice-image
     ports: ["8080:8080"]
     environment:
       SLUICE_CONFIG: /etc/sluice/sluice.yaml
     volumes:
       - ./deploy/sluice.demo.yaml:/etc/sluice/sluice.yaml:ro
     depends_on: [redis, mock-primary, mock-secondary]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz')"]
+      interval: 2s
+      retries: 30
+
+  dashboard:
+    <<: *sluice-image
+    command: ["python", "-m", "sluice.dashboard", "--host", "0.0.0.0", "--port", "8090"]
+    ports: ["8090:8090"]
+    environment:
+      SLUICE_CONFIG: /etc/sluice/sluice.yaml
+      SLUICE_GATEWAY_URL: http://sluice:8080
+    volumes:
+      - ./deploy/sluice.demo.yaml:/etc/sluice/sluice.yaml:ro
+    depends_on: [redis, sluice]
 
   redis:
     image: redis:7-alpine
     ports: ["6379:6379"]
 
   mock-primary:
-    build: .
+    <<: *sluice-image
     command: ["uvicorn", "sluice.mock_upstream:app", "--host", "0.0.0.0", "--port", "9001"]
     environment: { MOCK_NAME: primary, MOCK_TTFT_MS: "120", MOCK_TOKEN_MS: "15" }
     ports: ["9001:9001"]
 
   mock-secondary:
-    build: .
+    <<: *sluice-image
     command: ["uvicorn", "sluice.mock_upstream:app", "--host", "0.0.0.0", "--port", "9002"]
     environment: { MOCK_NAME: secondary, MOCK_TTFT_MS: "250", MOCK_TOKEN_MS: "20" }
     ports: ["9002:9002"]
@@ -31,6 +51,37 @@ services:
     image: ollama/ollama:latest
     ports: ["11434:11434"]
     volumes: [ollama:/root/.ollama]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 2s
+      retries: 30
+
+  # One-shot: makes sure the local fallback model is in the volume.
+  ollama-pull:
+    image: ollama/ollama:latest
+    entrypoint: ["ollama", "pull", "llama3.2:1b"]
+    environment: { OLLAMA_HOST: "ollama:11434" }
+    depends_on:
+      ollama: { condition: service_healthy }
+    restart: "no"
+
+  # docker compose run --rm demo   (add --refusals 30 for a drift-alert phase)
+  demo:
+    <<: *sluice-image
+    profiles: ["demo"]
+    entrypoint: ["python", "-m", "sluice.demo"]
+    tty: true
+    environment:
+      DEMO_GATEWAY: http://sluice:8080
+      DEMO_DIRECT: http://mock-primary:9001/v1
+      DEMO_PRIMARY_ADMIN: http://mock-primary:9001
+      DEMO_SECONDARY_ADMIN: http://mock-secondary:9002
+      DEMO_LOCAL: http://ollama:11434/v1
+      DEMO_DASHBOARD: http://localhost:8090
+    depends_on:
+      sluice: { condition: service_healthy }
+      dashboard: { condition: service_started }
+      ollama-pull: { condition: service_completed_successfully }
 
 volumes:
   ollama: {}
