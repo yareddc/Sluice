@@ -19,12 +19,19 @@ routes:
     - primary:gpt-4o
     - secondary:gpt-4o
     - local:llama3.2:1b
+  gpt-4o-mini:
+    - primary:gpt-4o-mini
+    - secondary:gpt-4o-mini
+    - local:llama3.2:1b
 
 downgrades:
   gpt-4o: gpt-4o-mini
 
 budgets:
   default: { soft_usd_per_day: 5, hard_usd_per_day: 20, hard_action: local }
+  # A tiny cap so the demo shows a customer being downgraded within a minute.
+  tenants:
+    globex: { soft_usd_per_day: 0.0005, hard_usd_per_day: 1, hard_action: local }
 
 breaker:
   window_s: 60

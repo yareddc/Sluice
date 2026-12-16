@@ -7,3 +7,6 @@ venv/
 build/
 dist/
 .env
+dump.rdb
+deploy/certs/*
+!deploy/certs/README.md

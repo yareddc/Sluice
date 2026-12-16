@@ -31,9 +31,14 @@ dev = [
 [project.scripts]
 sluice-gateway = "sluice.proxy.__main__:main"
 sluice-drift = "sluice.drift.__main__:main"
+sluice-dashboard = "sluice.dashboard.__main__:main"
+sluice-demo = "sluice.demo:main"
 
 [tool.setuptools.packages.find]
 include = ["sluice*"]
+
+[tool.setuptools.package-data]
+"sluice.dashboard" = ["static/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
